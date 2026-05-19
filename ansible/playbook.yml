@@ -1,0 +1,50 @@
+---
+- name: Setup ShopFlow Infrastructure and Deploy Services
+  hosts: shopflow_servers
+  become: yes
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install required system packages
+      apt:
+        pkg:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - software-properties-common
+          - git
+        state: present
+
+    - name: Ensure Docker is running
+      service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Create project directory
+      file:
+        path: /home/ubuntu/shopflow
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+
+    - name: Copy Docker Compose file to server
+      copy:
+        src: ../docker-compose.yml
+        dest: /home/ubuntu/shopflow/docker-compose.yml
+
+    - name: Deploy Microservices using Docker Compose
+      shell: |
+        cd /home/ubuntu/shopflow
+        docker-compose up -d --build
+      become_user: ubuntu
+
+    - name: Verify Service Status
+      shell: docker ps
+      register: docker_output
+
+    - name: Print Docker status
+      debug:
+        var: docker_output.stdout_lines

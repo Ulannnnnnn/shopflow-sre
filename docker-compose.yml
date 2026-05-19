@@ -1,0 +1,241 @@
+version: '3.8'
+
+networks:
+  shopflow-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  prometheus-data:
+  grafana-data:
+
+services:
+
+  # ── Database ─────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: shopflow-postgres
+    environment:
+      POSTGRES_USER: shopflow
+      POSTGRES_PASSWORD: shopflow123
+      POSTGRES_DB: shopflow
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - shopflow-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shopflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Auth Service ──────────────────────────────────────────
+  auth-service:
+    build: ./auth-service
+    container_name: shopflow-auth
+    environment:
+      DATABASE_URL: postgresql://shopflow:shopflow123@postgres:5432/shopflow
+      JWT_SECRET: shopflow-secret-2024
+    ports:
+      - "4001:4001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4001/health', (res) => res.statusCode === 200 ? process.exit(0) : process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ── Product Service ───────────────────────────────────────
+  product-service:
+    build: ./product-service
+    container_name: shopflow-products
+    environment:
+      DATABASE_URL: postgresql://shopflow:shopflow123@postgres:5432/shopflow
+    ports:
+      - "4004:4004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4004/health', (res) => res.statusCode === 200 ? process.exit(0) : process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ── Order Service ─────────────────────────────────────────
+  order-service:
+    build: ./order-service
+    container_name: shopflow-orders
+    environment:
+      DATABASE_URL: postgresql://shopflow:shopflow123@postgres:5432/shopflow
+    ports:
+      - "4005:4005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4005/health', (res) => res.statusCode === 200 ? process.exit(0) : process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ── User Service ──────────────────────────────────────────
+  user-service:
+    build: ./user-service
+    container_name: shopflow-users
+    environment:
+      DATABASE_URL: postgresql://shopflow:shopflow123@postgres:5432/shopflow
+    ports:
+      - "4006:4006"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4006/health', (res) => res.statusCode === 200 ? process.exit(0) : process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ── API Gateway ───────────────────────────────────────────
+  api-gateway:
+    build: ./api-gateway
+    container_name: shopflow-gateway
+    ports:
+      - "4000:4000"
+    depends_on:
+      auth-service:
+        condition: service_started
+      product-service:
+        condition: service_started
+      order-service:
+        condition: service_started
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4000/health', (res) => res.statusCode === 200 ? process.exit(0) : process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+
+      # ── Message Broker ───────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: shopflow-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - shopflow-net
+
+  # ── Payment Service  ────────────────────────────────
+  payment-service:
+    build: ./payment-service
+    container_name: shopflow-payment
+    environment:
+      RABBITMQ_URL: amqp://rabbitmq:5672
+    depends_on:
+      - rabbitmq
+    networks:
+      - shopflow-net
+
+  # ── Notification Service  ───────────────────────────
+  notification-service:
+    build: ./notification-service
+    container_name: shopflow-notification
+    environment:
+      RABBITMQ_URL: amqp://rabbitmq:5672
+    depends_on:
+      - rabbitmq
+    networks:
+      - shopflow-net
+
+  # ── Frontend ──────────────────────────────────────────────
+  frontend:
+    build: ./frontend
+    container_name: shopflow-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      api-gateway:
+        condition: service_started
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+
+  localstack:
+    image: localstack/localstack
+    container_name: shopflow-localstack
+    ports:
+      - "4566:4566"            # Edge port (единый вход для всех сервисов AWS)
+      - "4510-4559:4510-4559"
+    environment:
+      - SERVICES=ec2,iam
+      - DEBUG=1
+    volumes:
+      - "./ls-data:/var/lib/localstack"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    networks:
+      - shopflow-net
+
+  # ── Observability ────────────────────────
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: shopflow-node-exporter
+    ports:
+      - "9100:9100"
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: shopflow-prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - shopflow-net
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: shopflow-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin123
+    volumes:
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - shopflow-net
+    restart: unless-stopped

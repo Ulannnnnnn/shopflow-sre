@@ -1,0 +1,16 @@
+# Terraform файлы и кэш
+.terraform/
+*.tfstate
+*.tfstate.backup
+*.exe
+.terraform.lock.hcl
+
+# Логи и операционка
+*.log
+.DS_Store
+Thumbs.db
+
+# Зависимости Node.js (если есть внутри сервисов)
+node_modules/
+dist/
+.env
